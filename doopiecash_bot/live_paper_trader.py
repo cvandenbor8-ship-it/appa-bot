@@ -28,6 +28,22 @@ logger = logging.getLogger('paper')
 TRADES_FILE = Path(__file__).parent.parent / 'paper_trades.json'
 EQUITY_FILE = Path(__file__).parent.parent / 'paper_equity.json'
 
+# Telegram config
+TG_BOT_TOKEN = '8955648594:AAGv2ByvFAkuwEgecRNSlPOAt0kXv6h0BW8'
+TG_CHAT_ID = '459016763'
+
+
+def send_telegram(text):
+    """Send a Telegram message."""
+    import requests
+    try:
+        url = f'https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage'
+        requests.post(url, json={'chat_id': TG_CHAT_ID, 'text': text,
+                                 'parse_mode': 'HTML'}, timeout=10)
+    except Exception as e:
+        logger.error(f"Telegram send failed: {e}")
+
+
 # Optimized config from backtest
 OPTIMIZED_CONFIG = {
     "apa_candle_body_ratio": 0.5,
@@ -310,11 +326,21 @@ def run_once(state, config):
                     logger.info(f"❌ SL HIT: {pos['direction'].upper()} "
                               f"entry={pos['entry']:.2f} sl={pos['stop_loss']:.2f} "
                               f"exit={current_price:.2f} pnl={pnl:.2f}%")
+                    send_telegram(f"❌ <b>SL HIT</b> {pos['direction'].upper()}\n"
+                                 f"Entry: ${pos['entry']:,.2f}\n"
+                                 f"SL: ${pos['stop_loss']:,.2f}\n"
+                                 f"Exit: ${current_price:,.2f}\n"
+                                 f"PnL: <b>{pnl:.2f}%</b>")
                 else:
                     pnl = (abs(pos['tp1'] - pos['entry']) / pos['entry'] * 100)
                     logger.info(f"✅ TP HIT: {pos['direction'].upper()} "
                               f"entry={pos['entry']:.2f} tp={pos['tp1']:.2f} "
                               f"exit={current_price:.2f} pnl={pnl:.2f}%")
+                    send_telegram(f"✅ <b>TP HIT</b> {pos['direction'].upper()}\n"
+                                 f"Entry: ${pos['entry']:,.2f}\n"
+                                 f"TP: ${pos['tp1']:,.2f}\n"
+                                 f"Exit: ${current_price:,.2f}\n"
+                                 f"PnL: <b>+{pnl:.2f}%</b>")
 
                 pos['status'] = 'closed'
                 pos['exit_price'] = current_price
@@ -360,6 +386,12 @@ def run_once(state, config):
                        f"TP1: ${signal['tp1']:,.2f} | "
                        f"RR: {signal['rr_ratio']:.1f}")
             logger.info(f"   Level: {signal['level_type']} @ ${signal['level']:,.2f}")
+            send_telegram(f"🟢 <b>NEW SIGNAL</b> {signal['direction'].upper()}\n"
+                         f"Entry: ${signal['entry_price']:,.2f}\n"
+                         f"SL: ${signal['stop_loss']:,.2f}\n"
+                         f"TP1: ${signal['tp1']:,.2f}\n"
+                         f"RR: {signal['rr_ratio']:.1f}\n"
+                         f"Level: {signal['level_type']} @ ${signal['level']:,.2f}")
 
     # Record equity
     total_equity = state['balance']
