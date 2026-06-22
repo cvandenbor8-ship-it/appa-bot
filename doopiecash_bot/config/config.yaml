@@ -1,0 +1,64 @@
+# DoopieCash Strategy v2 - Configuration
+exchange:
+  name: binance
+  api_key: ${BINANCE_API_KEY}
+  api_secret: ${BINANCE_API_SECRET}
+  testnet: true
+
+trading:
+  pairs: ["BTCUSDT", "ETHUSDT"]
+  timeframes:
+    htf: "4h"
+    mtf: "1h"
+    ltf: "15m"
+
+risk:
+  max_risk_per_trade: 0.01
+  max_risk_per_day: 0.03
+  max_risk_per_week: 0.06
+  max_open_positions: 3
+  max_correlated_positions: 2
+  max_drawdown_pct: 0.10
+  min_cash_reserve: 0.20
+
+strategy:
+  name: "doopie_v2"
+  trend_filter:
+    ema_fast: 50
+    ema_slow: 200
+    adx_period: 14
+    adx_threshold: 25
+  volatility:
+    atr_period: 14
+    atr_multiplier_stop: 1.5
+    atr_multiplier_max: 2.0
+    min_atr_multiple: 0.5
+  volume:
+    avg_period: 20
+    min_volume_ratio: 1.2
+  entry:
+    rsi_period: 14
+    rsi_oversold: 30
+    rsi_overbought: 70
+  exit:
+    scalping:
+      target_rr: 1.5
+      breakeven_at_rr: 1.0
+    daytrading:
+      target_rr: 2.5
+      scale_out_1: 0.5
+      scale_out_1_rr: 1.5
+    swing:
+      target_rr: 3.0
+      scale_out_1: 0.33
+      scale_out_1_rr: 2.0
+      scale_out_2: 0.33
+      scale_out_2_rr: 3.0
+    trailing:
+      activation_rr: 1.0
+      atr_multiplier: 3.0
+
+logging:
+  level: INFO
+  file: "logs/trading.log"
+  trade_log: "logs/trades.csv"

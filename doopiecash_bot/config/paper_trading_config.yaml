@@ -1,0 +1,157 @@
+# DoopieCash Paper Trading Bot Configuration
+# Perpetual Futures on Bybit | 15m Timeframe | LLM-Assisted
+
+# ============================================================
+# EXCHANGE SETTINGS (Bybit Perpetual Futures)
+# ============================================================
+exchange:
+  name: bybit
+  type: perpetual  # perpetual futures, NOT spot
+  testnet: true    # PAPER TRADING on testnet first
+  api_key: ""      # Fill in before going live
+  api_secret: ""   # Fill in before going live
+  market: BTCUSDT
+  timeframe: "15m"
+  leverage: 3      # Conservative leverage for paper trading
+  margin_mode: isolated
+
+# ============================================================
+# PAPER TRADING SETTINGS
+# ============================================================
+paper_trading:
+  enabled: true
+  start_balance: 10000  # USDT
+  initial_leverage: 3
+  simulate_slippage: true
+  slippage_bps: 5       # 0.05% slippage simulation
+  simulate_funding: true
+  funding_interval_hours: 8
+  funding_rate_avg: 0.0001  # 0.01% avg funding rate
+
+# ============================================================
+# STRATEGY: DoopieCash APA (15m Optimized)
+# ============================================================
+strategy:
+  name: doopiecash_apa_15m
+  version: "2.0"
+  
+  # Level Detection
+  htf_timeframe: "1h"          # Higher timeframe for trend
+  htf_lookback: 50
+  ltf_lookback: 20
+  level_strength: 3            # Min touches for valid level
+  level_proximity_pct: 0.005   # 0.5% proximity
+  
+  # APA Detection (Abrupt Price Action) — OPTIMIZED for 15m
+  apa_body_ratio: 0.65         # Body/candle ratio (strict: 0.65)
+  apa_volume_mult: 1.5         # Volume multiplier (strict: 1.5x)
+  apa_atr_mult: 1.2            # ATR multiplier
+  
+  # Entry Rules
+  min_rr: 2.5                  # Minimum R:R (15m uses 2.5 vs 3.0 for 1h)
+  trend_filter: true
+  rsi_filter: true
+  rsi_ob: 70                   # Overbought
+  rsi_os: 30                   # Oversold
+  
+  # Risk Management
+  risk_per_trade: 0.01         # 1% risk per trade
+  max_positions: 2             # Max concurrent positions
+  max_daily_loss: 0.03         # 3% max daily loss
+  max_drawdown: 0.10           # 10% max drawdown circuit breaker
+  
+  # Stop Loss — OPTIMIZED: tight SL outperforms wider
+  sl_atr_mult: 1.5             # 1.5x ATR (tight outperformed 2.0x)
+  sl_buffer_bps: 10            # 0.1% buffer
+  
+  # Take Profit (scaled exits)
+  tp1_rr: 1.5                  # TP1 at 1.5R
+  tp1_close_pct: 0.40          # Close 40% at TP1
+  tp2_rr: 2.5                  # TP2 at 2.5R
+  tp2_close_pct: 0.30          # Close 30% at TP2
+  tp3_rr: 4.0                  # TP3 at 4.0R (runner)
+  
+  # Trailing Stop
+  trailing_start_rr: 2.0       # Start trailing after 2R
+  trailing_step_rr: 0.5        # Trail by 0.5R
+  
+  # Time Filters
+  trading_hours_start: 14      # 14:00 UTC (US open)
+  trading_hours_end: 22        # 22:00 UTC (US close)
+  avoid_funding_before: true   # Avoid entries near funding time
+
+# ============================================================
+# LLM CONFIGURATION (Berry & Chris)
+# ============================================================
+llm:
+  enabled: true
+  provider: "openrouter"        # or "anthropic", "openai"
+  model: "openrouter/anthropic/claude-sonnet-4"
+  api_key: ""                   # Your API key
+  
+  # Berry: Market Analyst (宏观分析)
+  berry:
+    role: "Senior Market Analyst"
+    personality: "Cautious, data-driven, focuses on macro and trend"
+    analysis_interval_minutes: 60  # Analyze every hour
+    outputs:
+      - market_regime           # trending/ranging/volatile
+      - key_levels              # support/resistance zones
+      - bias                    # long/short/neutral
+      - confidence              # 0-100
+      - risk_warnings           # any red flags
+    
+  # Chris: Trade Executor (微观执行)
+  chris:
+    role: "Trade Execution Specialist"
+    personality: "Precise, entry-focused, manages positions"
+    analysis_interval_minutes: 15  # Every candle
+    outputs:
+      - entry_signal            # long/short/none
+      - entry_price             # limit or market
+      - stop_loss               # exact price
+      - take_profit             # exact price
+      - position_size           # calculated
+      - confidence              # 0-100
+      - reasoning               # why this trade
+
+  # LLM Risk Overrides
+  risk_overrides:
+    min_confidence: 65          # Minimum confidence to trade
+    max_concurrent_llm: 1       # Max LLM-initiated trades
+    require_berry_approval: true  # Berry must approve Chris's trades
+
+# ============================================================
+# MONITORING & ALERTS
+# ============================================================
+monitoring:
+  log_level: INFO
+  log_file: "paper_trading.log"
+  trade_journal: "trades_journal.csv"
+  
+  alerts:
+    enabled: true
+    telegram:
+      enabled: false
+      bot_token: ""
+      chat_id: ""
+    console: true               # Always print to console
+
+# ============================================================
+# DATA FEEDS
+# ============================================================
+data:
+  primary_pair: BTCUSDT
+  timeframes:
+    - "5m"    # Entry precision
+    - "15m"   # Primary signal
+    - "1h"    # HTF trend
+    - "4h"    # Macro structure
+  indicators:
+    - ema_20
+    - ema_50
+    - ema_200
+    - atr_14
+    - rsi_14
+    - adx_14
+    - volume_ma_20

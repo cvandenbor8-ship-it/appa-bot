@@ -1,0 +1,2 @@
+id,side,entry_price,exit_price,size,entry_time,exit_time,pnl,funding_paid,exit_reason,confidence,reasoning
+1,long,63548.718479999996,63716.84412076,0.001,2026-06-22 00:08:48.236207,2026-06-22 00:08:48.236418,0.16812564076000128,0.0,test,75,Test trade

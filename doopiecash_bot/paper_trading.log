@@ -1,0 +1,25 @@
+2026-06-22 00:04:48,646 [paper_trading] INFO: Paper Trading Engine initialized: $10,000.00 balance, 3x leverage
+2026-06-22 00:04:48,646 [paper_runner] INFO: Paper Trading Bot initialized
+2026-06-22 00:04:48,646 [paper_runner] INFO: Market: BTCUSDT
+2026-06-22 00:04:48,647 [paper_runner] INFO: Timeframe: 15m
+2026-06-22 00:04:48,647 [paper_runner] INFO: Balance: $10,000.00
+2026-06-22 00:04:54,197 [paper_trading] INFO: Paper Trading Engine initialized: $10,000.00 balance, 3x leverage
+2026-06-22 00:04:54,197 [paper_runner] INFO: Paper Trading Bot initialized
+2026-06-22 00:04:54,197 [paper_runner] INFO: Market: BTCUSDT
+2026-06-22 00:04:54,197 [paper_runner] INFO: Timeframe: 15m
+2026-06-22 00:04:54,197 [paper_runner] INFO: Balance: $10,000.00
+2026-06-22 00:04:55,725 [paper_trading] INFO: Applied funding rate: 0.000100
+2026-06-22 00:05:13,918 [paper_trading] INFO: Paper Trading Engine initialized: $10,000.00 balance, 3x leverage
+2026-06-22 00:05:13,918 [paper_runner] INFO: Paper Trading Bot initialized
+2026-06-22 00:05:13,919 [paper_runner] INFO: Market: BTCUSDT
+2026-06-22 00:05:13,919 [paper_runner] INFO: Timeframe: 15m
+2026-06-22 00:05:13,919 [paper_runner] INFO: Balance: $10,000.00
+2026-06-22 00:08:46,755 [paper_trading] INFO: Paper Trading Engine initialized: $10,000.00 balance, 3x leverage
+2026-06-22 00:08:46,756 [paper_runner] INFO: Paper Trading Bot initialized
+2026-06-22 00:08:46,756 [paper_runner] INFO: Market: BTCUSDT
+2026-06-22 00:08:46,756 [paper_runner] INFO: Timeframe: 15m
+2026-06-22 00:08:46,756 [paper_runner] INFO: Balance: $10,000.00
+2026-06-22 00:08:48,236 [paper_trading] INFO: Opened LONG position #1: Size=0.001000 BTC @ $63,548.72, SL=$63,016.96, TP=$65,016.96, Liq=$42,683.56
+2026-06-22 00:08:48,236 [paper_trading] INFO: Closed position #1: test, P&L=$+0.17, Balance=$10,000.17
+2026-06-22 00:08:48,240 [paper_trading] INFO: Exported 1 trades to test_journal.csv
+2026-06-22 00:08:48,241 [paper_trading] INFO: Exported equity curve to test_equity.csv
