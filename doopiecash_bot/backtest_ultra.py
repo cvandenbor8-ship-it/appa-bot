@@ -47,11 +47,14 @@ def calculate_indicators(df):
 
 def detect_signals(df, config):
     """Detect all signals at once (vectorized)."""
-    # APA conditions
+    # APA conditions — use config params (optimized: body=0.65, vol=1.5, atr=1.2)
+    apa_body = config.get('apa_body_ratio', 0.65)
+    apa_vol = config.get('apa_volume_mult', 1.5)
+    apa_atr = config.get('apa_atr_mult', 1.2)
     apa_mask = (
-        (df['body_ratio'] > 0.5) &
-        (df['vol_ratio'] > 1.3) &
-        (df['candle_range'] > df['atr'] * 1.2) &
+        (df['body_ratio'] > apa_body) &
+        (df['vol_ratio'] > apa_vol) &
+        (df['candle_range'] > df['atr'] * apa_atr) &
         (~df['atr'].isna())
     )
     
@@ -269,7 +272,7 @@ def sweep(data_path):
 
 if __name__ == '__main__':
     # Test on 1h data (most balanced)
-    data_path = '/home/runner/workspace/doopiecash_bot/data/btcusdt_1h.csv'
+    data_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'btcusdt_1h.csv')
     
     if os.path.exists(data_path):
         print("Loading 1h data...")

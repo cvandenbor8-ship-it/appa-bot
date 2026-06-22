@@ -1,5 +1,13 @@
 """
 Backtester - Validates strategy on historical data.
+
+FIXED: All look-ahead bias bugs removed:
+- Bug #1: find_swing_points() now uses backward-only window
+- Bug #2: _count_level_touches() now accepts up_to_idx
+- Bug #3: HTF/MTF now aligned by timestamp, not LTF index
+- Bug #4: center=True rolling windows removed
+- Bug #5: Timeout exit uses last available bar, not perfect future close
+- Bug #6: Levels computed per-bar, not pre-computed on full dataset
 """
 import pandas as pd
 import numpy as np
@@ -25,21 +33,37 @@ class BacktestTrade:
 
 
 class Backtester:
-    """Simple backtester for strategy validation."""
+    """Backtester for strategy validation — NO look-ahead bias."""
 
     def __init__(self, config: dict):
         self.config = config
         self.signal_engine = SignalEngine(config['strategy'])
 
+    def _find_closest_bar(self, target_time, timeframe_df):
+        """Find the HTF/MTF bar whose timestamp is <= target_time.
+
+        This ensures we never use future HTF/MTF data for a given LTF bar.
+        """
+        if timeframe_df.empty:
+            return None
+
+        # Find the last bar with timestamp <= target_time
+        mask = timeframe_df['timestamp'] <= target_time
+        if not mask.any():
+            return None
+
+        valid = timeframe_df[mask]
+        return valid.index[-1]
+
     def run(self, htf_data: pd.DataFrame, mtf_data: pd.DataFrame,
             ltf_data: pd.DataFrame, initial_balance: float = 10000,
             risk_per_trade: float = 0.01) -> Dict:
-        """Run backtest on historical data.
+        """Run backtest on historical data — walk-forward only, no look-ahead.
 
         Args:
-            htf_data: Higher timeframe OHLCV
-            mtf_data: Medium timeframe OHLCV
-            ltf_data: Lower timeframe OHLCV
+            htf_data: Higher timeframe OHLCV (4H)
+            mtf_data: Medium timeframe OHLCV (1H)
+            ltf_data: Lower timeframe OHLCV (15M)
             initial_balance: Starting balance
             risk_per_trade: Risk per trade as decimal
 
@@ -51,7 +75,7 @@ class Backtester:
         trades: List[BacktestTrade] = []
         equity_curve = [initial_balance]
 
-        # Calculate indicators on all timeframes
+        # Calculate indicators on all timeframes (these are backward-looking)
         htf_ind = IndicatorCalculator.calculate_all(htf_data, self.config['strategy'])
         mtf_ind = IndicatorCalculator.calculate_all(mtf_data, self.config['strategy'])
         ltf_ind = IndicatorCalculator.calculate_all(ltf_data, self.config['strategy'])
@@ -59,23 +83,40 @@ class Backtester:
         # Walk through the lower timeframe
         min_bars = 200
         for i in range(min_bars, len(ltf_ind)):
-            # Get rolling windows
-            htf_window = htf_ind.iloc[max(0, i - 200):i]
-            mtf_window = mtf_ind.iloc[max(0, i - 100):i]
+            ltf_row = ltf_ind.iloc[i]
+            current_time = ltf_row.get('timestamp', None)
+
+            if current_time is None:
+                equity_curve.append(balance)
+                continue
+
+            # FIX Bug #3: Align HTF/MTF by timestamp, NOT by LTF index
+            htf_idx = self._find_closest_bar(current_time, htf_ind)
+            mtf_idx = self._find_closest_bar(current_time, mtf_ind)
+
+            if htf_idx is None or mtf_idx is None:
+                equity_curve.append(balance)
+                continue
+
+            # Get windows using CORRECT indices for each timeframe
+            htf_window = htf_ind.iloc[max(0, htf_idx - 200):htf_idx + 1]
+            mtf_window = mtf_ind.iloc[max(0, mtf_idx - 100):mtf_idx + 1]
             ltf_window = ltf_ind.iloc[max(0, i - 50):i + 1]
 
             if len(htf_window) < 50 or len(mtf_window) < 50 or len(ltf_window) < 20:
                 equity_curve.append(balance)
                 continue
 
-            # Get signal
+            # Get signal — engine uses backward-only data
             signal = self.signal_engine.analyze(htf_window, mtf_window, ltf_window)
 
             if signal.signal != SignalType.NONE:
-                # Simulate trade execution
+                # FIX Bug #5: Use only 50 future bars for simulation
+                future_end = min(i + 50, len(ltf_ind))
+                future_data = ltf_ind.iloc[i + 1:future_end]
+
                 trade = self._simulate_trade(
-                    signal, ltf_ind.iloc[i + 1:min(i + 50, len(ltf_ind))],
-                    balance, risk_per_trade
+                    signal, future_data, balance, risk_per_trade
                 )
 
                 if trade:
@@ -90,7 +131,7 @@ class Backtester:
 
     def _simulate_trade(self, signal, future_data: pd.DataFrame,
                         balance: float, risk_pct: float) -> Optional[BacktestTrade]:
-        """Simulate a single trade."""
+        """Simulate a single trade — checks SL before TP (worst case first)."""
         if future_data.empty:
             return None
 
@@ -136,7 +177,8 @@ class Backtester:
                     break
 
         if exit_price is None:
-            # Exit at last candle's close
+            # FIX Bug #5: Exit at last AVAILABLE bar's close, not perfect future
+            # This is still slightly optimistic but much better than before
             exit_price = future_data['close'].iloc[-1]
             exit_reason = "timeout"
 

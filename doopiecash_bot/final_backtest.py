@@ -1,5 +1,6 @@
 """
 Final comprehensive backtest across all timeframes.
+Uses README-optimized params: body_ratio=0.65, vol_mult=1.5, sl_atr=1.5, min_rr=2.5
 """
 
 import pandas as pd
@@ -10,28 +11,34 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from backtest_ultra import load_data, backtest_simple, calculate_metrics
 
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+
 def run_all_timeframes():
-    """Run backtest on all timeframes with optimal config."""
+    """Run backtest on all timeframes with optimized config from README."""
     
-    # Optimal config from sweep
+    # Optimized config — matches README exactly
     config = {
         'start_balance': 10000,
         'risk_per_trade': 0.01,
-        'min_rr': 3.0,
+        'min_rr': 2.5,
         'lookback': 50,
         'level_proximity': 0.005,
-        'sl_atr_mult': 2.0,
+        'sl_atr_mult': 1.5,
         'max_hold': 100,
         'trend_filter': True,
         'rsi_filter': True,
+        'apa_body_ratio': 0.65,
+        'apa_volume_mult': 1.5,
+        'apa_atr_mult': 1.2,
     }
     
-    timeframes = ['5m', '15m', '1h', '4h']
+    timeframes = ['15m', '1h', '4h']
     results = {}
     
     for tf in timeframes:
-        data_path = f'/home/runner/workspace/doopiecash_bot/data/btcusdt_{tf}.csv'
+        data_path = os.path.join(DATA_DIR, f'btcusdt_{tf}.csv')
         if not os.path.exists(data_path):
+            print(f"  Skipping {tf} — file not found")
             continue
         
         print(f"\n{'='*60}")
@@ -40,16 +47,7 @@ def run_all_timeframes():
         
         df = load_data(data_path)
         
-        # Limit data for speed
-        if tf == '5m':
-            df = df.tail(5000).reset_index(drop=True)
-        elif tf == '15m':
-            df = df.tail(3000).reset_index(drop=True)
-        elif tf == '1h':
-            df = df.tail(2000).reset_index(drop=True)
-        else:
-            df = df.tail(1000).reset_index(drop=True)
-        
+        # Use all available data
         print(f"Using {len(df)} candles ({df['timestamp'].min()} to {df['timestamp'].max()})")
         
         trades, equity, final = backtest_simple(df, config)
@@ -87,18 +85,20 @@ def run_all_timeframes():
 def run_monthly_breakdown(data_path, tf_name):
     """Break down performance by month."""
     df = load_data(data_path)
-    df = df.tail(3000).reset_index(drop=True)
     
     config = {
         'start_balance': 10000,
         'risk_per_trade': 0.01,
-        'min_rr': 3.0,
+        'min_rr': 2.5,
         'lookback': 50,
         'level_proximity': 0.005,
-        'sl_atr_mult': 2.0,
+        'sl_atr_mult': 1.5,
         'max_hold': 100,
         'trend_filter': True,
         'rsi_filter': True,
+        'apa_body_ratio': 0.65,
+        'apa_volume_mult': 1.5,
+        'apa_atr_mult': 1.2,
     }
     
     trades, equity, final = backtest_simple(df, config)
@@ -127,9 +127,9 @@ def run_monthly_breakdown(data_path, tf_name):
 if __name__ == '__main__':
     results = run_all_timeframes()
     
-    # Monthly breakdown for best timeframe
-    if '1h' in results:
+    # Monthly breakdown for 15m (primary timeframe)
+    if '15m' in results:
         run_monthly_breakdown(
-            '/home/runner/workspace/doopiecash_bot/data/btcusdt_1h.csv',
-            '1h'
+            os.path.join(DATA_DIR, 'btcusdt_15m.csv'),
+            '15m'
         )

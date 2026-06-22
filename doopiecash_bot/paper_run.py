@@ -163,9 +163,9 @@ class DataFeed:
         df['candle_range'] = df['high'] - df['low']
         df['body_ratio'] = df['body_size'] / (df['candle_range'] + 1e-10)
         
-        # Swing points
-        df['swing_high'] = df['high'].rolling(5, center=True).max()
-        df['swing_low'] = df['low'].rolling(5, center=True).min()
+        # FIX Bug #4: Use backward-only rolling (no future data)
+        df['swing_high'] = df['high'].rolling(5).max()
+        df['swing_low'] = df['low'].rolling(5).min()
         
         # Detect levels
         levels = self._detect_levels(df)

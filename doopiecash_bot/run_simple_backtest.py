@@ -49,9 +49,9 @@ def calculate_indicators(df):
     df['candle_range'] = df['high'] - df['low']
     df['body_ratio'] = df['body_size'] / (df['candle_range'] + 1e-10)
     
-    # Swing points
-    df['swing_high'] = df['high'].rolling(5, center=True).max()
-    df['swing_low'] = df['low'].rolling(5, center=True).min()
+    # FIX Bug #4: Use backward-only rolling (no future data)
+    df['swing_high'] = df['high'].rolling(5).max()
+    df['swing_low'] = df['low'].rolling(5).min()
     
     return df
 
@@ -400,7 +400,7 @@ if __name__ == '__main__':
     timeframes = ['5m', '15m', '1h', '4h']
     
     for tf in timeframes:
-        data_path = f'/home/runner/workspace/doopiecash_bot/data/btcusdt_{tf}.csv'
+        data_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', f'btcusdt_{tf}.csv')
         if not os.path.exists(data_path):
             continue
         
@@ -439,4 +439,4 @@ if __name__ == '__main__':
     print(f"\n{'='*60}")
     print("PARAMETER SWEEP (1H)")
     print(f"{'='*60}")
-    sweep_results = run_parameter_sweep('/home/runner/workspace/doopiecash_bot/data/btcusdt_1h.csv')
+    sweep_results = run_parameter_sweep(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'btcusdt_1h.csv'))

@@ -10,7 +10,7 @@ import os
 # Add parent directory to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backtest.apa_backtester import DoopieAPABacktester
+from doopiecash_bot.backtest.apa_backtester import DoopieAPABacktester
 
 def quick_backtest(data_path, n_candles=5000):
     """Run quick backtest on subset of data."""

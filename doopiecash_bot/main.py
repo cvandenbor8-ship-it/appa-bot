@@ -17,12 +17,12 @@ import logging
 import argparse
 from datetime import datetime, date
 
-from core.data_feed import DataFeed
-from core.signal_engine import SignalEngine, SignalType
-from core.risk_engine import RiskEngine
-from core.execution_engine import ExecutionEngine
-from core.monitoring import MonitoringEngine, TradeRecord
-from backtest.backtester import Backtester
+from doopiecash_bot.core.data_feed import DataFeed
+from doopiecash_bot.core.signal_engine import SignalEngine, SignalType
+from doopiecash_bot.core.risk_engine import RiskEngine
+from doopiecash_bot.core.execution_engine import ExecutionEngine
+from doopiecash_bot.core.monitoring import MonitoringEngine, TradeRecord
+from doopiecash_bot.backtest.backtester import Backtester
 
 
 def setup_logging(config: dict) -> logging.Logger:

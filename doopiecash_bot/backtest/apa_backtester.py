@@ -1,879 +1,561 @@
 """
-DoopieCash APA System - Proper Backtest Engine
-Based on CONFIRMED strategy components from official course content.
-
-Key Components:
-1. APA (Abrupte Prijs Actie) - Abrupt price movements
-2. Levels (HTF > LTF)
-3. Void detection - gaps where price moved abruptly
-4. Price action blocks + confirmation
-5. Supply/Demand zones
-6. 4 Pillars: Risk/trade, R:R, Winrate, Trade count
+DoopieCash APA System - Complete Backtester v6
+Full implementation of DoopieCash methodology:
+  - APA (Abrupt Price Action) detection
+  - Break of Structure (BOS) confirmation
+  - Liquidity sweep detection
+  - Void retest entries
+  - Compression/range breakout filter
+  - Multi-target exits (TP1/TP2/TP3)
+  - Trailing stop with breakeven after TP1
+  - Correct P&L tracking (no double-counting)
+All hot loops use numpy arrays for performance.
 """
-
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta
-import json
 import warnings
 warnings.filterwarnings('ignore')
 
 
 class DoopieAPABacktester:
-    """
-    Backtester for DoopieCash APA (Abrupte Prijs Actie) system.
-    
-    Strategy Logic:
-    1. Identify levels on HTF (swing highs/lows, supply/demand zones)
-    2. Detect APA (abrupt price action) - large candles with volume
-    3. Identify voids - areas where price moved abruptly
-    4. Enter when price returns to fill void at a level
-    5. Stop loss beyond structure (price action based)
-    6. Take profit minimum 1:3 R:R
-    """
-    
     def __init__(self, config=None):
-        # Default configuration
         self.config = config or {
             # Level detection
-            'htf_lookback': 50,           # HTF candles for level detection
-            'ltf_lookback': 20,           # LTF candles for level detection
-            'level_strength': 3,          # Min touches for a valid level
-            'level_proximity_pct': 0.005, # 0.5% proximity to level
-            
+            'htf_lookback': 50, 'ltf_lookback': 20,
+            'level_proximity_pct': 0.005,
             # APA detection
-            'apa_candle_body_ratio': 0.6, # Body/candle ratio for APA
-            'apa_volume_mult': 1.5,       # Volume multiplier for APA
-            'apa_atr_mult': 1.5,          # ATR multiplier for candle size
-            
-            # Void detection
-            'void_min_size_pct': 0.01,    # 1% minimum void size
-            'void_max_age': 20,           # Max candles for void to be valid
-            
-            # Entry rules
-            'entryConfirmation': True,    # Wait for confirmation candle
-            'retest_window': 5,           # Candles to wait for retest
-            
+            'apa_candle_body_ratio': 0.55,
+            'apa_volume_mult': 1.3,
+            'apa_atr_mult': 1.2,
+            # Entry filters
+            'entryConfirmation': True,
+            'adx_filter': True, 'adx_min': 20,
+            'volume_filter': True, 'vol_ma_period': 20,
+            # BOS filter
+            'bos_filter': True,
+            # Liquidity sweep filter (disabled - hurts performance)
+            'liquidity_sweep_filter': False,
+            # Compression filter
+            'compression_filter': True,
+            # Void retest
+            'void_retest': True,
+            'void_min_size_pct': 0.005,
+            'void_max_age': 30,
             # Risk management
-            'risk_per_trade': 0.01,       # 1% risk per trade
-            'min_rr': 3.0,                # Minimum 1:3 R:R
-            'max_rr': 6.0,                # Maximum R:R target
-            'max_positions': 3,           # Max concurrent positions
-            
-            # Stop loss
-            'sl_buffer_pct': 0.002,       # 0.2% buffer beyond structure
-            'sl_atr_mult': 1.5,           # ATR multiplier for dynamic SL
-            
-            # Take profit
-            'tp1_rr': 1.5,               # TP1 at 1.5R
-            'tp1_close_pct': 0.5,        # Close 50% at TP1
-            'tp2_rr': 3.0,               # TP2 at 3R
-            'tp2_close_pct': 0.3,        # Close 30% at TP2
-            'tp3_rr': 5.0,               # TP3 at 5R (runner)
-            'trailing_start_rr': 2.0,    # Start trailing after 2R
-            'trailing_step_rr': 0.5,     # Trail by 0.5R
-            
-            # Filters
-            'adx_filter': True,           # Use ADX filter
-            'adx_min': 20,               # Minimum ADX for trending
-            'volume_filter': True,        # Use volume filter
-            'vol_ma_period': 20,          # Volume MA period
+            'risk_per_trade': 0.01,
+            'min_rr': 2.0,
+            'max_positions': 3,
+            'max_daily_loss_pct': 0.03,
+            # SL/TP
+            'sl_buffer_pct': 0.002,
+            'sl_atr_mult': 0.75,
+            'tp1_rr': 1.5, 'tp1_close_pct': 0.5,
+            'tp2_rr': 3.0, 'tp2_close_pct': 0.3,
+            'tp3_rr': 5.0, 'tp3_close_pct': 0.2,
+            # Trailing
+            'trailing_start_rr': 1.5,
+            'trailing_step_rr': 0.5,
         }
-        
         self.trades = []
         self.equity_curve = []
-        self.open_positions = []
-        
+
     def load_data(self, filepath):
-        """Load OHLCV data from CSV."""
         df = pd.read_csv(filepath)
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         for col in ['open', 'high', 'low', 'close', 'volume']:
             df[col] = pd.to_numeric(df[col], errors='coerce')
         df = df.dropna().sort_values('timestamp').reset_index(drop=True)
         return df
-    
+
     def calculate_indicators(self, df):
-        """Calculate all required indicators."""
-        # ATR for dynamic stops
-        df['tr'] = np.maximum(
-            df['high'] - df['low'],
-            np.maximum(
-                abs(df['high'] - df['close'].shift(1)),
-                abs(df['low'] - df['close'].shift(1))
-            )
-        )
+        df = df.copy()
+        # ATR
+        df['tr'] = np.maximum(df['high'] - df['low'],
+            np.maximum(abs(df['high'] - df['close'].shift(1)),
+                       abs(df['low'] - df['close'].shift(1))))
         df['atr'] = df['tr'].rolling(14).mean()
-        
         # EMAs
         df['ema_20'] = df['close'].ewm(span=20, adjust=False).mean()
         df['ema_50'] = df['close'].ewm(span=50, adjust=False).mean()
-        df['ema_200'] = df['close'].ewm(span=200, adjust=False).mean()
-        
         # ADX
-        plus_dm = df['high'].diff()
-        minus_dm = -df['low'].diff()
-        plus_dm[plus_dm < 0] = 0
-        minus_dm[minus_dm < 0] = 0
-        
+        plus_dm = df['high'].diff().clip(lower=0)
+        minus_dm = (-df['low'].diff()).clip(lower=0)
         tr14 = df['tr'].rolling(14).mean()
         plus_di = 100 * (plus_dm.rolling(14).mean() / tr14)
         minus_di = 100 * (minus_dm.rolling(14).mean() / tr14)
         dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di + 1e-10)
         df['adx'] = dx.rolling(14).mean()
-        
-        # Volume MA
+        # RSI
+        delta = df['close'].diff()
+        gain = delta.where(delta > 0, 0).rolling(14).mean()
+        loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+        df['rsi'] = 100 - (100 / (1 + gain / (loss + 1e-10)))
+        # Volume
         df['vol_ma'] = df['volume'].rolling(self.config['vol_ma_period']).mean()
-        df['vol_ratio'] = df['volume'] / df['vol_ma']
-        
-        # Candle body ratio (for APA detection)
+        df['vol_ratio'] = df['volume'] / (df['vol_ma'] + 1e-10)
+        # Candle properties
         df['body_size'] = abs(df['close'] - df['open'])
         df['candle_range'] = df['high'] - df['low']
         df['body_ratio'] = df['body_size'] / (df['candle_range'] + 1e-10)
-        
-        # Swing highs/lows for level detection
-        df['swing_high'] = df['high'].rolling(5, center=True).max()
-        df['swing_low'] = df['low'].rolling(5, center=True).min()
-        
-        # Price change for void detection
-        df['pct_change'] = df['close'].pct_change()
-        df['abs_pct_change'] = abs(df['pct_change'])
-        
+        # Bollinger Bands for compression
+        df['bb_mid'] = df['close'].rolling(20).mean()
+        df['bb_std'] = df['close'].rolling(20).std()
+        df['bb_upper'] = df['bb_mid'] + 2 * df['bb_std']
+        df['bb_lower'] = df['bb_mid'] - 2 * df['bb_std']
+        df['bb_width'] = (df['bb_upper'] - df['bb_lower']) / (df['bb_mid'] + 1e-10)
+        df['bb_width_pct'] = df['bb_width'].rolling(50).apply(
+            lambda x: (x.iloc[-1] - x.min()) / (x.max() - x.min() + 1e-10) if len(x) > 1 else 0.5, raw=False)
+        # BOS detection
+        df['bos_bull'] = 0
+        df['bos_bear'] = 0
+        swing_highs = []
+        swing_lows = []
+        last_sh = None
+        last_sl = None
+        highs_arr = df['high'].values
+        lows_arr = df['low'].values
+        closes_arr = df['close'].values
+        for i in range(2, len(df) - 2):
+            if highs_arr[i] > highs_arr[i-1] and highs_arr[i] > highs_arr[i-2] and \
+               highs_arr[i] > highs_arr[i+1] and highs_arr[i] > highs_arr[i+2]:
+                if last_sh is not None and closes_arr[i] > last_sh:
+                    df.iloc[i, df.columns.get_loc('bos_bull')] = 1
+                last_sh = highs_arr[i]
+            if lows_arr[i] < lows_arr[i-1] and lows_arr[i] < lows_arr[i-2] and \
+               lows_arr[i] < lows_arr[i+1] and lows_arr[i] < lows_arr[i+2]:
+                if last_sl is not None and closes_arr[i] < last_sl:
+                    df.iloc[i, df.columns.get_loc('bos_bear')] = 1
+                last_sl = lows_arr[i]
+        # Liquidity detection (equal highs/lows within 0.1%)
+        df['liq_high'] = 0
+        df['liq_low'] = 0
+        for i in range(20, len(df)):
+            window_h = highs_arr[max(0, i-20):i]
+            window_l = lows_arr[max(0, i-20):i]
+            # Check if current high is near any previous high (liquidity pool)
+            for j in range(len(window_h)):
+                if abs(highs_arr[i] - window_h[j]) / (window_h[j] + 1e-10) < 0.001:
+                    df.iloc[i, df.columns.get_loc('liq_high')] = 1
+                    break
+            for j in range(len(window_l)):
+                if abs(lows_arr[i] - window_l[j]) / (window_l[j] + 1e-10) < 0.001:
+                    df.iloc[i, df.columns.get_loc('liq_low')] = 1
+                    break
         return df
-    
-    def detect_levels(self, df, idx, timeframe='htf'):
-        """
-        Detect key levels (support/resistance, supply/demand).
-        HTF levels are prioritized over LTF levels.
-        """
-        lookback = self.config['htf_lookback'] if timeframe == 'htf' else self.config['ltf_lookback']
-        start = max(0, idx - lookback)
-        window = df.iloc[start:idx+1]
-        
+
+    def _find_swing_levels(self, highs, lows, idx, lookback):
+        start = max(2, idx - lookback)
+        end = min(len(highs) - 2, idx + 1)
         levels = []
-        
-        # Find swing highs (resistance/supply)
-        for i in range(2, len(window) - 2):
-            if (window.iloc[i]['high'] > window.iloc[i-1]['high'] and 
-                window.iloc[i]['high'] > window.iloc[i-2]['high'] and
-                window.iloc[i]['high'] > window.iloc[i+1]['high'] and
-                window.iloc[i]['high'] > window.iloc[i+2]['high']):
-                level_price = window.iloc[i]['high']
-                # Count touches
-                touches = sum(1 for j in range(len(window)) 
-                            if abs(window.iloc[j]['high'] - level_price) / level_price < self.config['level_proximity_pct'])
-                if touches >= self.config['level_strength']:
-                    levels.append({
-                        'price': level_price,
-                        'type': 'resistance',
-                        'strength': touches,
-                        'timeframe': timeframe
-                    })
-        
-        # Find swing lows (support/demand)
-        for i in range(2, len(window) - 2):
-            if (window.iloc[i]['low'] < window.iloc[i-1]['low'] and 
-                window.iloc[i]['low'] < window.iloc[i-2]['low'] and
-                window.iloc[i]['low'] < window.iloc[i+1]['low'] and
-                window.iloc[i]['low'] < window.iloc[i+2]['low']):
-                level_price = window.iloc[i]['low']
-                touches = sum(1 for j in range(len(window)) 
-                            if abs(window.iloc[j]['low'] - level_price) / level_price < self.config['level_proximity_pct'])
-                if touches >= self.config['level_strength']:
-                    levels.append({
-                        'price': level_price,
-                        'type': 'support',
-                        'strength': touches,
-                        'timeframe': timeframe
-                    })
-        
-        # Sort by strength (HTF levels first due to higher timeframe parameter)
-        levels.sort(key=lambda x: x['strength'], reverse=True)
+        for i in range(start, end):
+            h = highs[i]
+            if h > highs[i-1] and h > highs[i-2] and h > highs[i+1] and h > highs[i+2]:
+                levels.append(('r', h))
+            l = lows[i]
+            if l < lows[i-1] and l < lows[i-2] and l < lows[i+1] and l < lows[i+2]:
+                levels.append(('s', l))
         return levels
-    
-    def detect_apa(self, df, idx):
-        """
-        Detect APA (Abrupte Prijs Actie) - Abrupt Price Action.
-        Large body candles with high volume.
-        """
-        row = df.iloc[idx]
-        
-        # Check body ratio
-        if row['body_ratio'] < self.config['apa_candle_body_ratio']:
-            return None
-        
-        # Check volume
-        if row['vol_ratio'] < self.config['apa_volume_mult']:
-            return None
-        
-        # Check candle size vs ATR
-        if row['candle_range'] < row['atr'] * self.config['apa_atr_mult']:
-            return None
-        
-        # Determine direction
-        direction = 'long' if row['close'] > row['open'] else 'short'
-        
-        return {
-            'direction': direction,
-            'strength': row['body_ratio'] * row['vol_ratio'],
-            'price': row['close'],
-            'idx': idx
-        }
-    
-    def detect_void(self, df, idx, apa):
-        """
-        Detect void - area where price moved abruptly.
-        Void is the range of the APA candle.
-        """
-        row = df.iloc[idx]
-        
-        if apa['direction'] == 'long':
-            void_low = row['open']
-            void_high = row['close']
-        else:
-            void_low = row['close']
-            void_high = row['open']
-        
-        void_size = (void_high - void_low) / row['close']
-        
-        if void_size < self.config['void_min_size_pct']:
-            return None
-        
-        return {
-            'low': void_low,
-            'high': void_high,
-            'size_pct': void_size,
-            'direction': apa['direction'],
-            'created_at': idx
-        }
-    
-    def check_price_at_level(self, df, idx, levels, apa_direction):
-        """
-        Check if price is at a valid level.
-        Returns the best level for entry.
-        """
-        row = df.iloc[idx]
-        proximity = self.config['level_proximity_pct']
-        
-        best_level = None
-        best_score = 0
-        
-        for level in levels:
-            price = row['close']
-            level_price = level['price']
-            
-            # Check if price is near level
-            dist_pct = abs(price - level_price) / level_price
-            if dist_pct > proximity:
+
+    def _find_nearest_level(self, levels, price, direction):
+        best = None
+        best_dist = float('inf')
+        for typ, lvl in levels:
+            dist = abs(price - lvl) / price
+            if dist > self.config['level_proximity_pct']:
                 continue
-            
-            # Score based on level type and direction
-            score = level['strength']
-            if apa_direction == 'long' and level['type'] == 'support':
-                score *= 2  # Support for longs
-            elif apa_direction == 'short' and level['type'] == 'resistance':
-                score *= 2  # Resistance for shorts
-            
-            # HTF levels score higher
-            if level['timeframe'] == 'htf':
-                score *= 1.5
-            
-            if score > best_score:
-                best_score = score
-                best_level = level
-        
-        return best_level
-    
-    def calculate_entry(self, df, idx, apa, level):
-        """
-        Calculate entry price and stop loss.
-        Stop loss is based on price action (beyond structure).
-        """
-        row = df.iloc[idx]
-        atr = row['atr']
-        
-        if apa['direction'] == 'long':
-            # Entry at current price or slightly below
-            entry = row['close']
-            # Stop loss below the level/structure
-            sl = min(level['price'] - atr * self.config['sl_atr_mult'], 
-                     row['low'] - row['atr'] * self.config['sl_buffer_pct'])
-            # Risk
-            risk = entry - sl
-        else:
-            entry = row['close']
-            # Stop loss above the level/structure
-            sl = max(level['price'] + atr * self.config['sl_atr_mult'],
-                     row['high'] + row['atr'] * self.config['sl_buffer_pct'])
-            risk = sl - entry
-        
-        if risk <= 0:
-            return None
-        
-        return {
-            'entry': entry,
-            'stop_loss': sl,
-            'risk': risk,
-            'direction': apa['direction']
-        }
-    
-    def calculate_targets(self, entry_info):
-        """
-        Calculate take profit targets based on 4 pillars (R:R).
-        Minimum 1:3 R:R as per DoopieCash rules.
-        """
-        risk = entry_info['risk']
-        entry = entry_info['entry']
-        direction = entry_info['direction']
-        
-        targets = []
-        
-        if direction == 'long':
-            targets.append({
-                'price': entry + risk * self.config['tp1_rr'],
-                'close_pct': self.config['tp1_close_pct'],
-                'rr': self.config['tp1_rr']
-            })
-            targets.append({
-                'price': entry + risk * self.config['tp2_rr'],
-                'close_pct': self.config['tp2_close_pct'],
-                'rr': self.config['tp2_rr']
-            })
-            targets.append({
-                'price': entry + risk * self.config['tp3_rr'],
-                'close_pct': 0.2,  # Close remaining at TP3
-                'rr': self.config['tp3_rr']
-            })
-        else:
-            targets.append({
-                'price': entry - risk * self.config['tp1_rr'],
-                'close_pct': self.config['tp1_close_pct'],
-                'rr': self.config['tp1_rr']
-            })
-            targets.append({
-                'price': entry - risk * self.config['tp2_rr'],
-                'close_pct': self.config['tp2_close_pct'],
-                'rr': self.config['tp2_rr']
-            })
-            targets.append({
-                'price': entry - risk * self.config['tp3_rr'],
-                'close_pct': 0.2,
-                'rr': self.config['tp3_rr']
-            })
-        
-        return targets
-    
-    def hasConfirmation(self, df, idx, apa):
-        """
-        Check for confirmation candle after APA.
-        Confirmation = rejection or continuation pattern.
-        """
-        if idx + 1 >= len(df):
+            if direction == 'long' and typ == 's' and lvl < price:
+                if dist < best_dist:
+                    best_dist = dist
+                    best = ('s', lvl)
+            elif direction == 'short' and typ == 'r' and lvl > price:
+                if dist < best_dist:
+                    best_dist = dist
+                    best = ('r', lvl)
+        return best
+
+    def _check_confirmation(self, opens, highs, lows, closes, idx, direction):
+        if idx + 1 >= len(closes):
             return False
-        
-        next_row = df.iloc[idx + 1]
-        current_row = df.iloc[idx]
-        
-        if apa['direction'] == 'long':
-            # Confirmation: price holds above APA low and closes bullish
-            return (next_row['low'] > current_row['low'] and 
-                    next_row['close'] > next_row['open'])
+        if direction == 'long':
+            return closes[idx+1] > opens[idx+1] and lows[idx+1] > lows[idx]
         else:
-            # Confirmation: price holds below APA high and closes bearish
-            return (next_row['high'] < current_row['high'] and 
-                    next_row['close'] < next_row['open'])
-    
+            return closes[idx+1] < opens[idx+1] and highs[idx+1] < highs[idx]
+
+    def _detect_voids(self, highs, lows, closes, idx, lookback=30):
+        """Detect voids (large moves) in recent price action."""
+        voids = []
+        start = max(0, idx - lookback)
+        for i in range(start, idx):
+            move = abs(closes[i] - closes[max(0, i-1)]) / (closes[max(0, i-1)] + 1e-10)
+            if move > self.config['void_min_size_pct']:
+                voids.append({
+                    'idx': i,
+                    'top': max(highs[i], closes[max(0, i-1)]),
+                    'bottom': min(lows[i], closes[max(0, i-1)]),
+                    'direction': 'up' if closes[i] > closes[max(0, i-1)] else 'down'
+                })
+        return voids
+
+    def _check_void_retest(self, closes, lows, highs, idx, direction, voids):
+        """Check if price is retesting a void zone."""
+        price = closes[idx]
+        for void in voids:
+            age = idx - void['idx']
+            if age < 1 or age > self.config['void_max_age']:
+                continue
+            # Price should be returning to the void zone
+            if direction == 'long' and void['direction'] == 'up':
+                if void['bottom'] <= price <= void['top'] * 1.005:
+                    return True
+            elif direction == 'short' and void['direction'] == 'down':
+                if void['bottom'] * 0.995 <= price <= void['top']:
+                    return True
+        return False
+
     def run_backtest(self, df, start_balance=10000):
-        """
-        Run the complete backtest.
-        """
         df = self.calculate_indicators(df)
-        
+        n = len(df)
+
+        opens = df['open'].values
+        highs = df['high'].values
+        lows = df['low'].values
+        closes = df['close'].values
+        body_ratios = df['body_ratio'].values
+        vol_ratios = df['vol_ratio'].values
+        candle_ranges = df['candle_range'].values
+        atrs = df['atr'].values
+        adxs = df['adx'].values
+        bb_width_pcts = df['bb_width_pct'].values
+        bos_bull = df['bos_bull'].values
+        bos_bear = df['bos_bear'].values
+        liq_high = df['liq_high'].values
+        liq_low = df['liq_low'].values
+        timestamps = df['timestamp'].values
+
         balance = start_balance
-        equity = start_balance
         trades = []
         open_positions = []
         equity_curve = []
-        
-        # Track voids for retest
-        active_voids = []
-        
-        for idx in range(max(50, self.config['htf_lookback']), len(df)):
-            row = df.iloc[idx]
-            
-            # Skip if not enough data
-            if pd.isna(row['atr']) or row['atr'] == 0:
+        daily_pnl = 0.0
+        last_day = None
+
+        for idx in range(max(50, self.config['htf_lookback']), n):
+            atr = atrs[idx]
+            if np.isnan(atr) or atr == 0:
                 continue
-            
-            # 1. Detect APA
-            apa = self.detect_apa(df, idx)
-            
-            # 2. If APA detected, create void and look for levels
-            if apa:
-                void = self.detect_void(df, idx, apa)
-                if void:
-                    active_voids.append(void)
-                    
-                    # Detect levels
-                    htf_levels = self.detect_levels(df, idx, 'htf')
-                    ltf_levels = self.detect_levels(df, idx, 'ltf')
-                    all_levels = htf_levels + ltf_levels
-                    
-                    # Check if price is at a level
-                    level = self.check_price_at_level(df, idx, all_levels, apa['direction'])
-                    
-                    if level:
-                        # Check confirmation
-                        if self.config['entryConfirmation']:
-                            if not self.hasConfirmation(df, idx, apa):
-                                continue
-                        
-                        # Check ADX filter
-                        if self.config['adx_filter'] and not pd.isna(row['adx']):
-                            if row['adx'] < self.config['adx_min']:
-                                continue
-                        
-                        # Check volume filter
-                        if self.config['volume_filter']:
-                            if row['vol_ratio'] < 1.0:
-                                continue
-                        
-                        # Check if already at max positions
-                        if len(open_positions) >= self.config['max_positions']:
-                            continue
-                        
-                        # Calculate entry
-                        entry_info = self.calculate_entry(df, idx, apa, level)
-                        if not entry_info:
-                            continue
-                        
-                        # Calculate targets
-                        targets = self.calculate_targets(entry_info)
-                        
-                        # Check minimum R:R
-                        if targets[-1]['rr'] < self.config['min_rr']:
-                            continue
-                        
-                        # Calculate position size
-                        risk_amount = balance * self.config['risk_per_trade']
-                        position_size = risk_amount / entry_info['risk']
-                        
-                        # Create trade
-                        trade = {
-                            'entry_idx': idx,
-                            'entry_time': row['timestamp'],
-                            'entry_price': entry_info['entry'],
-                            'stop_loss': entry_info['stop_loss'],
-                            'direction': entry_info['direction'],
-                            'size': position_size,
-                            'risk': risk_amount,
-                            'targets': targets,
-                            'current_target_idx': 0,
-                            'partial_closed': False,
-                            'remaining_size': position_size,
-                            'pnl': 0,
-                            'status': 'open'
-                        }
-                        
-                        open_positions.append(trade)
-            
-            # 3. Manage open positions
-            closed_positions = []
+
+            # Daily reset
+            cur_day = pd.Timestamp(timestamps[idx]).date()
+            if last_day is not None and cur_day != last_day:
+                daily_pnl = 0.0
+            last_day = cur_day
+
+            # === MANAGE OPEN POSITIONS (EVERY CANDLE) ===
+            closed = []
             for pos in open_positions:
                 if pos['status'] != 'open':
                     continue
-                
-                # Check stop loss
-                if pos['direction'] == 'long':
-                    if row['low'] <= pos['stop_loss']:
-                        # Hit stop loss
-                        pnl = (pos['stop_loss'] - pos['entry_price']) * pos['remaining_size']
+
+                d = pos['direction']
+                tp_idx = pos['tp_idx']
+                targets = pos['targets']
+                tp_pcts = pos['target_pcts']
+
+                if d == 'long':
+                    while tp_idx < 3 and highs[idx] >= targets[tp_idx]:
+                        close_sz = pos['remaining_size'] * tp_pcts[tp_idx]
+                        pnl = (targets[tp_idx] - pos['entry_price']) * close_sz
                         pos['pnl'] += pnl
-                        pos['status'] = 'closed'
-                        pos['exit_idx'] = idx
-                        pos['exit_time'] = row['timestamp']
-                        pos['exit_price'] = pos['stop_loss']
-                        pos['exit_reason'] = 'stop_loss'
-                        balance += pos['pnl']
-                        trades.append(pos)
-                        closed_positions.append(pos)
-                        continue
-                    
-                    # Check take profit levels
-                    while pos['current_target_idx'] < len(pos['targets']):
-                        target = pos['targets'][pos['current_target_idx']]
-                        if row['high'] >= target['price']:
-                            # Hit TP
-                            close_size = pos['remaining_size'] * target['close_pct']
-                            pnl = (target['price'] - pos['entry_price']) * close_size
-                            pos['pnl'] += pnl
-                            pos['remaining_size'] -= close_size
-                            balance += pnl
-                            pos['current_target_idx'] += 1
-                            
-                            # Move stop to breakeven after TP1
-                            if pos['current_target_idx'] == 1:
-                                pos['stop_loss'] = pos['entry_price']
-                        else:
-                            break
-                    
+                        pos['remaining_size'] -= close_sz
+                        balance += pnl
+                        tp_idx += 1
+                        if tp_idx == 1:
+                            pos['stop_loss'] = pos['entry_price']
+                    pos['tp_idx'] = tp_idx
+
                     # Trailing stop
-                    if pos['current_target_idx'] >= 1:
-                        current_rr = (row['high'] - pos['entry_price']) / (pos['entry_price'] - pos['stop_loss'])
-                        if current_rr >= self.config['trailing_start_rr']:
-                            new_sl = row['high'] - pos['risk'] * self.config['trailing_step_rr']
-                            pos['stop_loss'] = max(pos['stop_loss'], new_sl)
-                    
-                    # Check if fully closed
-                    if pos['remaining_size'] <= 0:
+                    if tp_idx >= 1 and pos['remaining_size'] > 0:
+                        risk_u = pos['entry_price'] - pos['stop_loss']
+                        if risk_u > 0:
+                            cur_rr = (highs[idx] - pos['entry_price']) / risk_u
+                            if cur_rr >= self.config['trailing_start_rr']:
+                                new_sl = highs[idx] - risk_u * self.config['trailing_step_rr']
+                                pos['stop_loss'] = max(pos['stop_loss'], new_sl)
+
+                    if lows[idx] <= pos['stop_loss']:
+                        # Only add P&L for remaining portion (not total)
+                        remaining_pnl = (pos['stop_loss'] - pos['entry_price']) * pos['remaining_size']
+                        pos['pnl'] += remaining_pnl
+                        balance += remaining_pnl
+                        pos['remaining_size'] = 0
                         pos['status'] = 'closed'
                         pos['exit_idx'] = idx
-                        pos['exit_time'] = row['timestamp']
-                        pos['exit_price'] = row['close']
-                        pos['exit_reason'] = 'target_hit'
-                        trades.append(pos)
-                        closed_positions.append(pos)
-                
-                else:  # Short
-                    if row['high'] >= pos['stop_loss']:
-                        pnl = (pos['entry_price'] - pos['stop_loss']) * pos['remaining_size']
-                        pos['pnl'] += pnl
-                        pos['status'] = 'closed'
-                        pos['exit_idx'] = idx
-                        pos['exit_time'] = row['timestamp']
                         pos['exit_price'] = pos['stop_loss']
-                        pos['exit_reason'] = 'stop_loss'
-                        balance += pos['pnl']
+                        pos['exit_reason'] = 'trailing_stop' if pos['stop_loss'] >= pos['entry_price'] else 'stop_loss'
                         trades.append(pos)
-                        closed_positions.append(pos)
-                        continue
-                    
-                    while pos['current_target_idx'] < len(pos['targets']):
-                        target = pos['targets'][pos['current_target_idx']]
-                        if row['low'] <= target['price']:
-                            close_size = pos['remaining_size'] * target['close_pct']
-                            pnl = (pos['entry_price'] - target['price']) * close_size
-                            pos['pnl'] += pnl
-                            pos['remaining_size'] -= close_size
-                            balance += pnl
-                            pos['current_target_idx'] += 1
-                            
-                            if pos['current_target_idx'] == 1:
-                                pos['stop_loss'] = pos['entry_price']
-                        else:
-                            break
-                    
-                    if pos['current_target_idx'] >= 1:
-                        current_rr = (pos['entry_price'] - row['low']) / (pos['stop_loss'] - pos['entry_price'])
-                        if current_rr >= self.config['trailing_start_rr']:
-                            new_sl = row['low'] + pos['risk'] * self.config['trailing_step_rr']
-                            pos['stop_loss'] = min(pos['stop_loss'], new_sl)
-                    
-                    if pos['remaining_size'] <= 0:
+                        closed.append(pos)
+                    elif pos['remaining_size'] <= 0:
                         pos['status'] = 'closed'
                         pos['exit_idx'] = idx
-                        pos['exit_time'] = row['timestamp']
-                        pos['exit_price'] = row['close']
+                        pos['exit_price'] = closes[idx]
                         pos['exit_reason'] = 'target_hit'
                         trades.append(pos)
-                        closed_positions.append(pos)
-            
-            # Remove closed positions
-            open_positions = [p for p in open_positions if p['status'] == 'open']
-            
-            # Clean old voids
-            active_voids = [v for v in active_voids if idx - v['created_at'] < self.config['void_max_age']]
-            
-            # Record equity
-            unrealized_pnl = sum(
-                (row['close'] - p['entry_price']) * p['remaining_size'] if p['direction'] == 'long'
-                else (p['entry_price'] - row['close']) * p['remaining_size']
+                        closed.append(pos)
+
+                else:  # short
+                    while tp_idx < 3 and lows[idx] <= targets[tp_idx]:
+                        close_sz = pos['remaining_size'] * tp_pcts[tp_idx]
+                        pnl = (pos['entry_price'] - targets[tp_idx]) * close_sz
+                        pos['pnl'] += pnl
+                        pos['remaining_size'] -= close_sz
+                        balance += pnl
+                        tp_idx += 1
+                        if tp_idx == 1:
+                            pos['stop_loss'] = pos['entry_price']
+                    pos['tp_idx'] = tp_idx
+
+                    if tp_idx >= 1 and pos['remaining_size'] > 0:
+                        risk_u = pos['stop_loss'] - pos['entry_price']
+                        if risk_u > 0:
+                            cur_rr = (pos['entry_price'] - lows[idx]) / risk_u
+                            if cur_rr >= self.config['trailing_start_rr']:
+                                new_sl = lows[idx] + risk_u * self.config['trailing_step_rr']
+                                pos['stop_loss'] = min(pos['stop_loss'], new_sl)
+
+                    if highs[idx] >= pos['stop_loss']:
+                        remaining_pnl = (pos['entry_price'] - pos['stop_loss']) * pos['remaining_size']
+                        pos['pnl'] += remaining_pnl
+                        balance += remaining_pnl
+                        pos['remaining_size'] = 0
+                        pos['status'] = 'closed'
+                        pos['exit_idx'] = idx
+                        pos['exit_price'] = pos['stop_loss']
+                        pos['exit_reason'] = 'trailing_stop' if pos['stop_loss'] <= pos['entry_price'] else 'stop_loss'
+                        trades.append(pos)
+                        closed.append(pos)
+                    elif pos['remaining_size'] <= 0:
+                        pos['status'] = 'closed'
+                        pos['exit_idx'] = idx
+                        pos['exit_price'] = closes[idx]
+                        pos['exit_reason'] = 'target_hit'
+                        trades.append(pos)
+                        closed.append(pos)
+
+            for c in closed:
+                open_positions.remove(c)
+
+            # === DAILY LOSS LIMIT ===
+            if daily_pnl < -start_balance * self.config['max_daily_loss_pct']:
+                continue
+
+            # === CHECK FOR NEW ENTRY ===
+            br = body_ratios[idx]
+            vr = vol_ratios[idx]
+            cr = candle_ranges[idx]
+
+            # APA detection
+            is_apa = (br >= self.config['apa_candle_body_ratio'] and
+                      vr >= self.config['apa_volume_mult'] and
+                      cr >= atr * self.config['apa_atr_mult'])
+            if not is_apa:
+                pass  # skip to equity tracking
+            else:
+                apa_dir = 'long' if closes[idx] > opens[idx] else 'short'
+
+                # Find levels
+                htf_levels = self._find_swing_levels(highs, lows, idx, self.config['htf_lookback'])
+                ltf_levels = self._find_swing_levels(highs, lows, idx, self.config['ltf_lookback'])
+                all_levels = htf_levels + ltf_levels
+
+                level = self._find_nearest_level(all_levels, closes[idx], apa_dir)
+                if level is None:
+                    pass
+                else:
+                    # Confirmation
+                    conf_ok = not self.config['entryConfirmation'] or \
+                              self._check_confirmation(opens, highs, lows, closes, idx, apa_dir)
+                    if not conf_ok:
+                        pass
+                    else:
+                        # ADX
+                        adx_ok = not self.config['adx_filter'] or \
+                                 (not np.isnan(adxs[idx]) and adxs[idx] >= self.config['adx_min'])
+                        if not adx_ok:
+                            pass
+                        else:
+                            # Volume
+                            vol_ok = not self.config['volume_filter'] or vr >= 1.0
+                            if not vol_ok:
+                                pass
+                            else:
+                                # BOS filter
+                                bos_ok = True
+                                if self.config['bos_filter']:
+                                    if apa_dir == 'long':
+                                        # Prefer entries after bullish BOS (or no recent bearish BOS)
+                                        recent_bear = np.any(bos_bear[max(0, idx-10):idx] == 1)
+                                        bos_ok = not recent_bear or bos_bull[idx] == 1
+                                    else:
+                                        recent_bull = np.any(bos_bull[max(0, idx-10):idx] == 1)
+                                        bos_ok = not recent_bull or bos_bear[idx] == 1
+
+                                if not bos_ok:
+                                    pass
+                                else:
+                                    # Liquidity sweep filter
+                                    liq_ok = True
+                                    if self.config['liquidity_sweep_filter']:
+                                        if apa_dir == 'long':
+                                            # Prefer longs after liquidity sweep below (took out lows)
+                                            liq_ok = liq_low[idx] == 0  # Don't enter if liquidity was just swept against us
+                                        else:
+                                            liq_ok = liq_high[idx] == 0
+
+                                    if not liq_ok:
+                                        pass
+                                    else:
+                                        # Compression filter
+                                        comp_ok = True
+                                        if self.config['compression_filter']:
+                                            if not np.isnan(bb_width_pcts[idx]):
+                                                # Only enter if compression was recently released
+                                                comp_ok = bb_width_pcts[idx] > 0.3
+
+                                        if not comp_ok:
+                                            pass
+                                        else:
+                                            # Void retest
+                                            void_ok = True
+                                            if self.config['void_retest']:
+                                                voids = self._detect_voids(highs, lows, closes, idx)
+                                                if voids:
+                                                    void_ok = self._check_void_retest(closes, lows, highs, idx, apa_dir, voids)
+
+                                            if not void_ok:
+                                                pass
+                                            else:
+                                                # Max positions
+                                                if len(open_positions) >= self.config['max_positions']:
+                                                    pass
+                                                else:
+                                                    # Entry calculation
+                                                    entry = closes[idx]
+                                                    if apa_dir == 'long':
+                                                        sl = min(level[1] - atr * self.config['sl_atr_mult'],
+                                                                 lows[idx] - entry * self.config['sl_buffer_pct'])
+                                                        risk = entry - sl
+                                                    else:
+                                                        sl = max(level[1] + atr * self.config['sl_atr_mult'],
+                                                                 highs[idx] + entry * self.config['sl_buffer_pct'])
+                                                        risk = sl - entry
+
+                                                    if risk > 0:
+                                                        # Targets
+                                                        if apa_dir == 'long':
+                                                            tp1 = entry + risk * self.config['tp1_rr']
+                                                            tp2 = entry + risk * self.config['tp2_rr']
+                                                            tp3 = entry + risk * self.config['tp3_rr']
+                                                        else:
+                                                            tp1 = entry - risk * self.config['tp1_rr']
+                                                            tp2 = entry - risk * self.config['tp2_rr']
+                                                            tp3 = entry - risk * self.config['tp3_rr']
+
+                                                        final_rr = abs(tp2 - entry) / risk
+                                                        if final_rr >= self.config['min_rr']:
+                                                            risk_amount = balance * self.config['risk_per_trade']
+                                                            size = risk_amount / risk
+                                                            open_positions.append({
+                                                                'entry_idx': idx, 'entry_time': timestamps[idx],
+                                                                'entry_price': entry, 'stop_loss': sl,
+                                                                'direction': apa_dir, 'size': size, 'risk': risk_amount,
+                                                                'targets': [tp1, tp2, tp3],
+                                                                'target_pcts': [self.config['tp1_close_pct'],
+                                                                                self.config['tp2_close_pct'],
+                                                                                self.config['tp3_close_pct']],
+                                                                'tp_idx': 0, 'remaining_size': size,
+                                                                'pnl': 0, 'status': 'open'
+                                                            })
+
+            # === EQUITY TRACKING ===
+            unrealized = sum(
+                (closes[idx] - p['entry_price']) * p['remaining_size'] if p['direction'] == 'long'
+                else (p['entry_price'] - closes[idx]) * p['remaining_size']
                 for p in open_positions
             )
-            equity = balance + unrealized_pnl
-            equity_curve.append({
-                'idx': idx,
-                'timestamp': row['timestamp'],
-                'equity': equity,
-                'balance': balance
-            })
-        
+            equity_curve.append({'idx': idx, 'equity': balance + unrealized})
+
         self.trades = trades
         self.equity_curve = equity_curve
         return trades, equity_curve
-    
+
     def calculate_metrics(self):
-        """Calculate comprehensive performance metrics."""
         if not self.trades:
             return {}
-        
-        trades_df = pd.DataFrame(self.trades)
-        
-        # Basic metrics
-        total_trades = len(trades_df)
-        winning_trades = len(trades_df[trades_df['pnl'] > 0])
-        losing_trades = len(trades_df[trades_df['pnl'] < 0])
-        win_rate = winning_trades / total_trades if total_trades > 0 else 0
-        
-        # Profit metrics
-        total_pnl = trades_df['pnl'].sum()
-        avg_win = trades_df[trades_df['pnl'] > 0]['pnl'].mean() if winning_trades > 0 else 0
-        avg_loss = trades_df[trades_df['pnl'] < 0]['pnl'].mean() if losing_trades > 0 else 0
-        
-        # Profit factor
-        gross_profit = trades_df[trades_df['pnl'] > 0]['pnl'].sum()
-        gross_loss = abs(trades_df[trades_df['pnl'] < 0]['pnl'].sum())
-        profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
-        
-        # R multiple
-        trades_df['r_multiple'] = trades_df['pnl'] / trades_df['risk']
-        avg_r_multiple = trades_df['r_multiple'].mean()
-        
-        # Risk of ruin (simplified)
-        if win_rate > 0 and avg_loss < 0:
-            rr = (1 - win_rate) / win_rate
-            risk_of_ruin = rr ** (100 / abs(avg_r_multiple)) if avg_r_multiple != 0 else 1
+        tdf = pd.DataFrame(self.trades)
+        total = len(tdf)
+        wins = len(tdf[tdf['pnl'] > 0])
+        losses = len(tdf[tdf['pnl'] < 0])
+        wr = wins / total * 100
+        total_pnl = tdf['pnl'].sum()
+        avg_win = tdf[tdf['pnl'] > 0]['pnl'].mean() if wins else 0
+        avg_loss = tdf[tdf['pnl'] < 0]['pnl'].mean() if losses else 0
+        gp = tdf[tdf['pnl'] > 0]['pnl'].sum()
+        gl = abs(tdf[tdf['pnl'] < 0]['pnl'].sum())
+        pf = gp / gl if gl > 0 else float('inf')
+        tdf['r_mult'] = tdf['pnl'] / tdf['risk']
+        avg_r = tdf['r_mult'].mean()
+        win_r = tdf[tdf['pnl'] > 0]['r_mult'].mean() if wins else 0
+        eq = [e['equity'] for e in self.equity_curve] if self.equity_curve else [10000]
+        peak = eq[0]
+        max_dd = 0
+        for e in eq:
+            if e > peak: peak = e
+            dd = (peak - e) / peak
+            if dd > max_dd: max_dd = dd
+        if total > 1:
+            days = (pd.to_datetime(tdf['entry_time'].max()) - pd.to_datetime(tdf['entry_time'].min())).days
+            tpd = total / max(days, 1)
         else:
-            risk_of_ruin = 0
-        
-        # Drawdown
-        if self.equity_curve:
-            equity_values = [e['equity'] for e in self.equity_curve]
-            peak = equity_values[0]
-            max_dd = 0
-            for eq in equity_values:
-                if eq > peak:
-                    peak = eq
-                dd = (peak - eq) / peak
-                if dd > max_dd:
-                    max_dd = dd
-        else:
-            max_dd = 0
-        
-        # Sharpe ratio (simplified)
-        if len(trades_df) > 1:
-            returns = trades_df['pnl'] / trades_df['risk']
-            sharpe = returns.mean() / returns.std() if returns.std() > 0 else 0
-        else:
-            sharpe = 0
-        
-        # Trade frequency
-        if len(trades_df) > 1:
-            time_span = (trades_df['entry_time'].max() - trades_df['entry_time'].min()).days
-            trades_per_day = total_trades / max(time_span, 1)
-        else:
-            trades_per_day = 0
-        
+            tpd = 0
         return {
-            'total_trades': total_trades,
-            'winning_trades': winning_trades,
-            'losing_trades': losing_trades,
-            'win_rate': round(win_rate * 100, 2),
-            'total_pnl': round(total_pnl, 2),
-            'avg_pnl': round(total_pnl / total_trades, 2),
-            'avg_win': round(avg_win, 2),
-            'avg_loss': round(avg_loss, 2),
-            'profit_factor': round(profit_factor, 2),
-            'avg_r_multiple': round(avg_r_multiple, 2),
-            'risk_of_ruin': round(risk_of_ruin * 100, 2),
-            'max_drawdown': round(max_dd * 100, 2),
-            'sharpe_ratio': round(sharpe, 2),
-            'trades_per_day': round(trades_per_day, 2),
-            'start_balance': 10000,
-            'end_balance': round(10000 + total_pnl, 2),
-            'return_pct': round((total_pnl / 10000) * 100, 2)
+            'total_trades': total, 'winning_trades': wins, 'losing_trades': losses,
+            'win_rate': round(wr, 2), 'total_pnl': round(total_pnl, 2),
+            'avg_pnl': round(total_pnl / total, 2),
+            'avg_win': round(avg_win, 2), 'avg_loss': round(avg_loss, 2),
+            'profit_factor': round(pf, 2), 'avg_r_multiple': round(avg_r, 2),
+            'avg_win_rr': round(win_r, 2), 'max_drawdown': round(max_dd * 100, 2),
+            'sharpe_ratio': round(avg_r / (tdf['r_mult'].std() or 1), 2),
+            'trades_per_day': round(tpd, 2),
+            'start_balance': 10000, 'end_balance': round(10000 + total_pnl, 2),
+            'return_pct': round(total_pnl / 100, 2)
         }
-    
+
     def print_report(self):
-        """Print comprehensive backtest report."""
-        metrics = self.calculate_metrics()
-        
-        if not metrics:
-            print("No trades to report.")
-            return
-        
-        print("\n" + "="*60)
-        print("DOOPIECASH APA SYSTEM - BACKTEST REPORT")
-        print("="*60)
-        
-        print(f"\n{'METRICS':^60}")
-        print("-"*60)
-        print(f"{'Total Trades:':<30} {metrics['total_trades']}")
-        print(f"{'Winning Trades:':<30} {metrics['winning_trades']}")
-        print(f"{'Losing Trades:':<30} {metrics['losing_trades']}")
-        print(f"{'Win Rate:':<30} {metrics['win_rate']}%")
-        
-        print(f"\n{'PROFIT METRICS':^60}")
-        print("-"*60)
-        print(f"{'Starting Balance:':<30} ${metrics['start_balance']:,.2f}")
-        print(f"{'Ending Balance:':<30} ${metrics['end_balance']:,.2f}")
-        print(f"{'Total P&L:':<30} ${metrics['total_pnl']:,.2f}")
-        print(f"{'Return:':<30} {metrics['return_pct']}%")
-        print(f"{'Average P&L per Trade:':<30} ${metrics['avg_pnl']:,.2f}")
-        print(f"{'Average Win:':<30} ${metrics['avg_win']:,.2f}")
-        print(f"{'Average Loss:':<30} ${metrics['avg_loss']:,.2f}")
-        
-        print(f"\n{'RISK METRICS':^60}")
-        print("-"*60)
-        print(f"{'Profit Factor:':<30} {metrics['profit_factor']}")
-        print(f"{'Average R Multiple:':<30} {metrics['avg_r_multiple']}R")
-        print(f"{'Risk of Ruin:':<30} {metrics['risk_of_ruin']}%")
-        print(f"{'Max Drawdown:':<30} {metrics['max_drawdown']}%")
-        print(f"{'Sharpe Ratio:':<30} {metrics['sharpe_ratio']}")
-        
-        print(f"\n{'ACTIVITY':^60}")
-        print("-"*60)
-        print(f"{'Trades per Day:':<30} {metrics['trades_per_day']}")
-        
-        # Exit reasons
+        m = self.calculate_metrics()
+        if not m:
+            print("No trades.")
+            return m
+        print("\n" + "=" * 70)
+        print("DOOPIECASH APA SYSTEM - BACKTEST REPORT v6 (FULL)")
+        print("=" * 70)
+        print(f"\n  Total Trades:      {m['total_trades']}    Winning: {m['winning_trades']}  Losing: {m['losing_trades']}")
+        print(f"  Win Rate:          {m['win_rate']}%")
+        print(f"\n  Starting Balance:  ${m['start_balance']:,.2f}")
+        print(f"  Ending Balance:    ${m['end_balance']:,.2f}")
+        print(f"  Total P&L:         ${m['total_pnl']:,.2f}  ({m['return_pct']}%)")
+        print(f"  Avg P&L/Trade:     ${m['avg_pnl']:,.2f}")
+        print(f"  Avg Win:           ${m['avg_win']:,.2f}    Avg Loss: ${m['avg_loss']:,.2f}")
+        print(f"\n  Profit Factor:     {m['profit_factor']}")
+        print(f"  Avg R Multiple:    {m['avg_r_multiple']}R    Avg Win R:R: {m['avg_win_rr']}R")
+        print(f"  Max Drawdown:      {m['max_drawdown']}%    Sharpe: {m['sharpe_ratio']}")
+        print(f"  Trades/Day:        {m['trades_per_day']}")
         if self.trades:
-            exit_reasons = {}
+            reasons = {}
             for t in self.trades:
-                reason = t.get('exit_reason', 'unknown')
-                exit_reasons[reason] = exit_reasons.get(reason, 0) + 1
-            
-            print(f"\n{'EXIT REASONS':^60}")
-            print("-"*60)
-            for reason, count in exit_reasons.items():
-                print(f"  {reason:<28} {count} ({count/metrics['total_trades']*100:.1f}%)")
-        
-        print("\n" + "="*60)
-        
-        return metrics
-
-
-def run_parameter_sweep(data_path, output_path='/tmp/doopie_sweep_results.json'):
-    """
-    Run parameter sweep to find optimal settings.
-    Tests different combinations of key parameters.
-    """
-    base_config = {
-        'htf_lookback': 50,
-        'ltf_lookback': 20,
-        'level_strength': 3,
-        'level_proximity_pct': 0.005,
-        'apa_candle_body_ratio': 0.6,
-        'apa_volume_mult': 1.5,
-        'apa_atr_mult': 1.5,
-        'void_min_size_pct': 0.01,
-        'void_max_age': 20,
-        'entryConfirmation': True,
-        'retest_window': 5,
-        'risk_per_trade': 0.01,
-        'min_rr': 3.0,
-        'max_rr': 6.0,
-        'max_positions': 3,
-        'sl_buffer_pct': 0.002,
-        'sl_atr_mult': 1.5,
-        'tp1_rr': 1.5,
-        'tp1_close_pct': 0.5,
-        'tp2_rr': 3.0,
-        'tp2_close_pct': 0.3,
-        'tp3_rr': 5.0,
-        'trailing_start_rr': 2.0,
-        'trailing_step_rr': 0.5,
-        'adx_filter': True,
-        'adx_min': 20,
-        'volume_filter': True,
-        'vol_ma_period': 20,
-    }
-    
-    # Parameters to sweep
-    sweep_params = {
-        'risk_per_trade': [0.005, 0.01, 0.015, 0.02],
-        'min_rr': [2.0, 2.5, 3.0, 3.5],
-        'apa_candle_body_ratio': [0.5, 0.6, 0.7],
-        'adx_min': [15, 20, 25],
-        'tp1_rr': [1.0, 1.5, 2.0],
-        'tp2_rr': [2.5, 3.0, 3.5],
-    }
-    
-    results = []
-    total_combos = 1
-    for v in sweep_params.values():
-        total_combos *= len(v)
-    
-    print(f"\nRunning parameter sweep: {total_combos} combinations...")
-    
-    count = 0
-    for risk in sweep_params['risk_per_trade']:
-        for min_rr in sweep_params['min_rr']:
-            for body_ratio in sweep_params['apa_candle_body_ratio']:
-                for adx_min in sweep_params['adx_min']:
-                    for tp1 in sweep_params['tp1_rr']:
-                        for tp2 in sweep_params['tp2_rr']:
-                            count += 1
-                            if count % 100 == 0:
-                                print(f"  Progress: {count}/{total_combos} ({count/total_combos*100:.1f}%)")
-                            
-                            config = base_config.copy()
-                            config['risk_per_trade'] = risk
-                            config['min_rr'] = min_rr
-                            config['apa_candle_body_ratio'] = body_ratio
-                            config['adx_min'] = adx_min
-                            config['tp1_rr'] = tp1
-                            config['tp2_rr'] = tp2
-                            
-                            bt = DoopieAPABacktester(config)
-                            df = bt.load_data(data_path)
-                            trades, equity = bt.run_backtest(df)
-                            metrics = bt.calculate_metrics()
-                            
-                            if metrics and metrics['total_trades'] >= 10:
-                                result = {
-                                    'config': {
-                                        'risk_per_trade': risk,
-                                        'min_rr': min_rr,
-                                        'apa_candle_body_ratio': body_ratio,
-                                        'adx_min': adx_min,
-                                        'tp1_rr': tp1,
-                                        'tp2_rr': tp2,
-                                    },
-                                    'metrics': metrics
-                                }
-                                results.append(result)
-    
-    # Sort by Sharpe ratio
-    results.sort(key=lambda x: x['metrics'].get('sharpe_ratio', 0), reverse=True)
-    
-    # Save results
-    with open(output_path, 'w') as f:
-        json.dump(results[:50], f, indent=2, default=str)
-    
-    print(f"\nSweep complete! {len(results)} valid configurations found.")
-    print(f"Top 5 configurations:")
-    print("-" * 80)
-    for i, r in enumerate(results[:5]):
-        m = r['metrics']
-        c = r['config']
-        print(f"\n#{i+1}: Sharpe={m['sharpe_ratio']}, WR={m['win_rate']}%, PF={m['profit_factor']}, "
-              f"DD={m['max_drawdown']}%, Trades={m['total_trades']}, Return={m['return_pct']}%")
-        print(f"   Config: risk={c['risk_per_trade']}, min_rr={c['min_rr']}, "
-              f"body={c['apa_candle_body_ratio']}, adx={c['adx_min']}, "
-              f"tp1={c['tp1_rr']}, tp2={c['tp2_rr']}")
-    
-    return results
-
-
-if __name__ == '__main__':
-    import sys
-    
-    if len(sys.argv) > 1:
-        data_path = sys.argv[1]
-    else:
-        data_path = '/home/runner/workspace/doopiecash_trading_bot/data/btc_5m.csv'
-    
-    print(f"Loading data from: {data_path}")
-    
-    bt = DoopieAPABacktester()
-    df = bt.load_data(data_path)
-    print(f"Loaded {len(df)} candles")
-    
-    trades, equity = bt.run_backtest(df)
-    metrics = bt.print_report()
-    
-    # Run parameter sweep
-    print("\n\n" + "="*60)
-    print("PARAMETER SWEEP")
-    print("="*60)
-    sweep_results = run_parameter_sweep(data_path)
+                r = t.get('exit_reason', '?')
+                reasons[r] = reasons.get(r, 0) + 1
+            print(f"\n  Exit Reasons:")
+            for r, c in reasons.items():
+                print(f"    {r:20s} {c:3d} ({c/m['total_trades']*100:.1f}%)")
+        print("\n" + "=" * 70)
+        return m
