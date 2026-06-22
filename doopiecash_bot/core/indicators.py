@@ -146,6 +146,8 @@ class IndicatorCalculator:
                           min_separation: int = 3) -> Dict:
         """
         Find swing highs and lows - backward only, no future data leakage.
+        A swing high at i is the highest high in [i-lookback, i] (backward window).
+        This means swing points are only confirmed AFTER they occur, not before.
         Isolated pivots: ensures minimum bar separation between swing points.
         """
         highs = df['high'].values
@@ -154,8 +156,8 @@ class IndicatorCalculator:
         swing_lows = []
 
         for i in range(lookback, len(highs)):
-            # Check if i is the highest high in the window
-            window_highs = highs[max(0, i - lookback):i + lookback + 1]
+            # Check if i is the highest high in the BACKWARD window only
+            window_highs = highs[max(0, i - lookback):i + 1]
             if highs[i] == window_highs.max():
                 # Ensure minimum separation from last swing high
                 if swing_highs and (i - swing_highs[-1][0]) < min_separation:
@@ -165,8 +167,8 @@ class IndicatorCalculator:
                 else:
                     swing_highs.append((i, highs[i]))
 
-            # Check if i is the lowest low in the window
-            window_lows = lows[max(0, i - lookback):i + lookback + 1]
+            # Check if i is the lowest low in the BACKWARD window only
+            window_lows = lows[max(0, i - lookback):i + 1]
             if lows[i] == window_lows.min():
                 if swing_lows and (i - swing_lows[-1][0]) < min_separation:
                     if lows[i] < swing_lows[-1][1]:
@@ -225,26 +227,25 @@ class IndicatorCalculator:
             if window_end - window_start < 3:
                 continue
 
-            # Find swing high: highest high in window that's isolated
+            # Find swing high: highest high in window that's isolated (backward-only)
             best_high = None
             best_high_idx = None
             for j in range(window_end - 1, window_start + 1, -1):
-                # Check if j is a swing high (higher than neighbors within lookback)
+                # Check if j is a swing high using backward window only
                 left_start = max(window_start, j - lookback)
-                right_end = min(len(highs) - 1, j + lookback)
+                right_end = j  # backward-only: no future data
                 if highs[j] == max(highs[left_start:right_end + 1]):
-                    # Verify isolation
                     if best_high is None or j > best_high_idx:
                         best_high = highs[j]
                         best_high_idx = j
                         break
 
-            # Find swing low: lowest low in window
+            # Find swing low: lowest low in window (backward-only)
             best_low = None
             best_low_idx = None
             for j in range(window_end - 1, window_start + 1, -1):
                 left_start = max(window_start, j - lookback)
-                right_end = min(len(lows) - 1, j + lookback)
+                right_end = j  # backward-only: no future data
                 if lows[j] == min(lows[left_start:right_end + 1]):
                     if best_low is None or j > best_low_idx:
                         best_low = lows[j]

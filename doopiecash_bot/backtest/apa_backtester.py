@@ -178,11 +178,14 @@ class DoopieAPABacktester:
         return df
 
     def _find_swing_levels(self, highs, lows, idx, lookback):
-        """Find swing highs and lows near current bar (backward-only)."""
+        """Find swing highs and lows near current bar (backward-only).
+        A swing point at bar i requires i+2 to exist and be within the
+        data seen so far (i.e. i+2 <= idx). This prevents look-ahead bias.
+        """
         start = max(2, idx - lookback)
-        end = min(len(highs) - 2, idx + 1)
+        end = idx - 1  # i+2 must be <= idx, so i <= idx-2, range end = idx-1
         levels = []
-        for i in range(start, end):
+        for i in range(start, max(start, end)):
             h = highs[i]
             if (h > highs[i-1] and h > highs[i-2] and
                 h > highs[i+1] and h > highs[i+2]):
@@ -213,13 +216,24 @@ class DoopieAPABacktester:
         return best
 
     def _check_confirmation(self, opens, highs, lows, closes, idx, direction):
-        """Check for confirmation candle on next bar."""
-        if idx + 1 >= len(closes):
+        """Check for confirmation on the CURRENT bar (no look-ahead).
+        The entry bar itself must show directional confirmation:
+        - Long: bullish close, or close near the high of the bar
+        - Short: bearish close, or close near the low of the bar
+        """
+        if idx < 1:
             return False
+        body = closes[idx] - opens[idx]
+        bar_range = highs[idx] - lows[idx]
+        if bar_range == 0:
+            return False
+        body_ratio = abs(body) / bar_range
         if direction == 'long':
-            return closes[idx+1] > opens[idx+1] and lows[idx+1] > lows[idx]
+            # Bullish candle with solid body
+            return body > 0 and body_ratio > 0.4
         else:
-            return closes[idx+1] < opens[idx+1] and highs[idx+1] < highs[idx]
+            # Bearish candle with solid body
+            return body < 0 and body_ratio > 0.4
 
     def _detect_bos(self, highs, lows, closes, idx, lookback):
         """
