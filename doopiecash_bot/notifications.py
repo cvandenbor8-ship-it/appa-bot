@@ -36,15 +36,15 @@ class TelegramNotifier:
     def on_trade_open(self, position):
         """Notify when position opens."""
         emoji = "🟢" if position["side"] == "long" else "🔴"
+        name = position.get("name", position.get("symbol", ""))
         msg = (
-            f"{emoji} <b>POSITION OPENED</b>\n\n"
+            f"{emoji} <b>{name} POSITION OPENED</b>\n\n"
             f"Side: {position['side'].upper()}\n"
             f"Entry: ${position['entry_price']:,.2f}\n"
-            f"Size: {position['size']:.6f} BTC\n"
+            f"Size: {position['size']:.6f}\n"
             f"Stop Loss: ${position['stop_loss']:,.2f}\n"
             f"Take Profit: ${position['take_profit']:,.2f}\n"
-            f"Leverage: 3x\n"
-            f"Risk: ${position.get('risk_amount', 0):.2f}\n\n"
+            f"Leverage: 3x\n\n"
             f"💬 {position.get('reasoning', '')}"
         )
         self.send(msg)
@@ -53,10 +53,11 @@ class TelegramNotifier:
         """Notify when position closes."""
         pnl = position.get("pnl", 0)
         emoji = "💰" if pnl > 0 else "💔"
+        name = position.get("name", position.get("symbol", ""))
         reason = position.get("exit_reason", "unknown")
         
         msg = (
-            f"{emoji} <b>POSITION CLOSED</b>\n\n"
+            f"{emoji} <b>{name} POSITION CLOSED</b>\n\n"
             f"Side: {position['side'].upper()}\n"
             f"Entry: ${position['entry_price']:,.2f}\n"
             f"Exit: ${position.get('exit_price', 0):,.2f}\n"

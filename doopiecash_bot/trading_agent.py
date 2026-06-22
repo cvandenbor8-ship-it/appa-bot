@@ -396,6 +396,7 @@ class PaperTradingEngine:
         
         position = {
             "id": len(self.trades) + 1,
+            "symbol": signal.get("symbol", "BTCUSDT"),
             "side": signal["side"],
             "entry_price": signal["entry_price"],
             "entry_time": datetime.now(),
@@ -413,11 +414,13 @@ class PaperTradingEngine:
         self.balance -= margin
         return position
     
-    def update_positions(self, current_price):
-        """Update all positions, check SL/TP."""
+    def update_positions(self, current_price, symbol=None):
+        """Update positions for a specific symbol, check SL/TP."""
         closed = []
         for pos in list(self.positions):
             if pos["status"] != "open":
+                continue
+            if symbol and pos.get("symbol") != symbol:
                 continue
             
             # Calculate P&L
@@ -490,97 +493,135 @@ class PaperTradingEngine:
 # ============================================================
 # MAIN AGENT LOOP
 # ============================================================
+
+SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+SYMBOL_NAMES = {"BTCUSDT": "BTC", "ETHUSDT": "ETH", "SOLUSDT": "SOL"}
+
 class PaperTradingAgent:
-    """Autonomous paper trading agent with Berry & Chris."""
+    """Autonomous paper trading agent with Berry & Chris. Multi-asset."""
     
     def __init__(self):
-        self.feed = MarketDataFeed()
+        self.feeds = {s: MarketDataFeed(s) for s in SYMBOLS}
         self.berry = BerryAnalyst()
         self.chris = ChrisExecutor()
         self.engine = PaperTradingEngine(balance=10000, leverage=3)
         self.ta = TechnicalAnalysis()
         self.notifier = TelegramNotifier(TG_BOT_TOKEN, TG_CHAT_ID)
-        self.last_candle_time = None
+        self.last_candle_times = {s: None for s in SYMBOLS}
         self.status = "starting"
         
         # Send startup message
-        self.notifier.send("🤖 <b>DoopieCash Agent Started</b>\n\nBalance: $10,000\nLeverage: 3x\nTimeframe: 15m\nMarket: BTC/USDT\n\nBerry & Chris are now monitoring the market...")
+        self.notifier.send(
+            f"🤖 <b>DoopieCash Agent Started</b>\n\n"
+            f"Balance: $10,000 | Leverage: 3x\n"
+            f"Timeframe: 15m\n\n"
+            f"📊 Monitoring:\n"
+            + "\n".join([f"• {SYMBOL_NAMES[s]}/USDT" for s in SYMBOLS]) +
+            f"\n\nBerry & Chris are watching the market..."
+        )
     
     def run_cycle(self):
-        """Run one complete trading cycle."""
+        """Run one complete trading cycle across all symbols."""
         try:
-            # 1. Get current price
-            price = self.feed.get_price()
-            if not price:
-                logger.warning("Cannot fetch price")
-                return
+            # 1. Update existing positions with each symbol's price
+            for symbol in SYMBOLS:
+                price = self.feeds[symbol].get_price()
+                if price:
+                    closed = self.engine.update_positions(price, symbol)
+                    for pos in closed:
+                        name = SYMBOL_NAMES.get(pos["symbol"], pos["symbol"])
+                        logger.info(f"CLOSED {name} #{pos['id']}: {pos['exit_reason']}, P&L=${pos['pnl']:+.2f}")
+                        self._log_trade(pos)
+                        self.notifier.on_trade_close(pos)
             
-            # 2. Get market data
-            htf_df = self.feed.get_klines("1h", 100)
-            ltf_df = self.feed.get_klines("15m", 100)
+            # 2. Scan each symbol for new entries
+            total_open = len([p for p in self.engine.positions if p["status"] == "open"])
             
-            if htf_df.empty or ltf_df.empty:
-                logger.warning("Insufficient data")
-                return
-            
-            # 3. Calculate indicators
-            htf = self.ta.calculate(htf_df)
-            ltf = self.ta.calculate(ltf_df)
-            
-            if htf.empty or ltf.empty:
-                logger.warning("Indicator calculation failed")
-                return
-            
-            # 4. Check if new 15m candle
-            current_candle_time = ltf.iloc[-1]["timestamp"]
-            new_candle = current_candle_time != self.last_candle_time
-            self.last_candle_time = current_candle_time
-            
-            # 5. Update existing positions
-            closed = self.engine.update_positions(price)
-            for pos in closed:
-                logger.info(f"CLOSED #{pos['id']}: {pos['exit_reason']}, P&L=${pos['pnl']:+.2f}")
-                self._log_trade(pos)
-                self.notifier.on_trade_close(pos)
-            
-            # 6. Berry analyzes market
-            analysis = self.berry.analyze(price, htf, ltf)
-            
-            # 7. Chris looks for entries (only on new candle)
-            if new_candle and len(self.engine.positions) < 2:
-                signal = self.chris.find_entry(ltf, analysis, self.engine.balance)
+            for symbol in SYMBOLS:
+                if total_open >= 3:  # Max 3 positions total
+                    break
                 
-                if signal:
-                    # 8. Berry approves
-                    approved, reason = self.berry.approve_trade(signal, analysis)
-                    logger.info(f"Chris: {signal['side'].upper()} @ ${signal['entry_price']:,.2f}")
-                    logger.info(f"  SL: ${signal['stop_loss']:,.2f}, TP: ${signal['take_profit']:,.2f}")
-                    logger.info(f"  Size: {signal['size']:.6f} BTC")
-                    logger.info(f"  {reason}")
+                name = SYMBOL_NAMES.get(symbol, symbol)
+                feed = self.feeds[symbol]
+                
+                price = feed.get_price()
+                if not price:
+                    continue
+                
+                htf_df = feed.get_klines("1h", 100)
+                ltf_df = feed.get_klines("15m", 100)
+                
+                if htf_df.empty or ltf_df.empty:
+                    continue
+                
+                htf = self.ta.calculate(htf_df)
+                ltf = self.ta.calculate(ltf_df)
+                
+                if htf.empty or ltf.empty:
+                    continue
+                
+                # Check if new 15m candle
+                current_candle_time = ltf.iloc[-1]["timestamp"]
+                new_candle = current_candle_time != self.last_candle_times.get(symbol)
+                self.last_candle_times[symbol] = current_candle_time
+                
+                # Berry analyzes
+                analysis = self.berry.analyze(price, htf, ltf)
+                
+                # Chris looks for entries on new candle
+                if new_candle:
+                    # Check if we already have a position on this symbol
+                    has_position = any(
+                        p["symbol"] == symbol and p["status"] == "open" 
+                        for p in self.engine.positions
+                    )
                     
-                    if approved:
-                        pos = self.engine.open_position(signal)
-                        if pos:
-                            logger.info(f"OPENED #{pos['id']}: {pos['side'].upper()} @ ${pos['entry_price']:,.2f}")
-                            self._log_trade_open(pos)
-                            self.notifier.on_trade_open(pos)
-                    else:
-                        logger.info(f"Trade vetoed: {reason}")
-                        self._log_signal(signal, "vetoed", reason)
-                else:
-                    logger.debug("No valid entry signal")
+                    if not has_position and total_open < 3:
+                        signal = self.chris.find_entry(ltf, analysis, self.engine.balance)
+                        
+                        if signal:
+                            signal["symbol"] = symbol
+                            signal["name"] = name
+                            
+                            approved, reason = self.berry.approve_trade(signal, analysis)
+                            logger.info(f"{name} Chris: {signal['side'].upper()} @ ${signal['entry_price']:,.2f}")
+                            logger.info(f"  {reason}")
+                            
+                            if approved:
+                                pos = self.engine.open_position(signal)
+                                if pos:
+                                    logger.info(f"OPENED {name} #{pos['id']}: {pos['side'].upper()} @ ${pos['entry_price']:,.2f}")
+                                    self._log_trade_open(pos)
+                                    self.notifier.on_trade_open(pos)
+                                    total_open += 1
+                            else:
+                                self._log_signal(signal, "vetoed", reason)
             
-            # 9. Update status
+            # 3. Build combined status
+            prices = {}
+            analyses = {}
+            for symbol in SYMBOLS:
+                p = self.feeds[symbol].get_price()
+                if p:
+                    prices[SYMBOL_NAMES[symbol]] = p
+                    htf_df = self.feeds[symbol].get_klines("1h", 100)
+                    ltf_df = self.feeds[symbol].get_klines("15m", 100)
+                    if not htf_df.empty and not ltf_df.empty:
+                        htf = self.ta.calculate(htf_df)
+                        ltf = self.ta.calculate(ltf_df)
+                        if not htf.empty and not ltf.empty:
+                            a = self.berry.analyze(p, htf, ltf)
+                            analyses[SYMBOL_NAMES[symbol]] = a.get("bias", "?")
+            
             status = self.engine.get_status()
-            status["price"] = price
-            status["analysis"] = analysis["summary"]
+            status["prices"] = prices
+            status["biases"] = analyses
+            status["symbols"] = SYMBOLS
             status["timestamp"] = datetime.now().isoformat()
             status["status"] = "running"
             self.status = status
             
-            # Notify on PnL changes
             self.notifier.on_pnl_change(status["balance"], status["unrealized_pnl"])
-            
             self._save_status(status)
             
             return status
@@ -654,6 +695,13 @@ class PaperTradingAgent:
         print(f"  Win Rate:     {s['win_rate']:>11.1f}%")
         print(f"  Max DD:       {s['max_drawdown']:>11.2f}%")
         print(f"  Daily P&L:    ${s['daily_pnl']:>12,.2f}")
+        print("-"*50)
+        prices = s.get("prices", {})
+        biases = s.get("biases", {})
+        for name in ["BTC", "ETH", "SOL"]:
+            p = prices.get(name, 0)
+            b = biases.get(name, "?")
+            print(f"  {name}: ${p:>10,.2f}  Bias: {b}")
         print("="*50)
 
 
@@ -667,7 +715,8 @@ def main():
     print("="*50)
     print(f"Started: {datetime.now()}")
     print(f"Balance: $10,000 | Leverage: 3x")
-    print(f"Timeframe: 15m | Market: BTC/USDT")
+    print(f"Timeframe: 15m")
+    print(f"Assets: BTC, ETH, SOL")
     print("="*50 + "\n")
     
     # Run first cycle immediately
